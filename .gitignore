@@ -1,0 +1,47 @@
+# Vendor firmware, service files, device dumps and build products must never be committed.
+# Keep them in a directory outside the repository, or in ./work/ which is ignored as a whole.
+/work/
+/local/
+
+# firmware and service images
+*.elf
+*.bin
+*.ch
+*.hdr
+*.img
+*.dtb
+*.squashfs
+*.ads
+*FWUPDATE*
+AmbaUSB*/
+ambausb*/
+rootfs/
+
+# dumps and logs produced by the tools
+*.log
+*.flat.txt
+mtd*.bin
+dmesg.txt
+ioreg-*.txt
+*.strings
+
+# build products
+*.o
+*.dSYM/
+tools/bootrom-usb/amba_alive
+tools/bootrom-usb/amba_exec
+tools/bootrom-usb/amba_iomux_rd
+tools/bootrom-usb/amba_nandid
+tools/bootrom-usb/amba_rd
+tools/webcam/uvc_desc
+tools/webcam/camtest
+__pycache__/
+
+# personal configuration for the IP-camera scripts (WiFi name and password)
+wifi.conf
+ipcam.conf
+*.conf.local
+
+# macOS
+.DS_Store
+._*

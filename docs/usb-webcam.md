@@ -1,0 +1,150 @@
+# USB webcam mode
+
+Česky: [usb-webcam.cs.md](usb-webcam.cs.md)
+
+The firmware contains a USB Video Class (UVC) mode that does not work out of the box. With a script
+on the SD card the camera becomes a webcam: 1080p at 30 frames per second, powered from the same USB
+cable, no battery needed.
+
+- Ready-made script: [sdcard/webcam](../sdcard/webcam/)
+- Generator and test tools: [tools/webcam](../tools/webcam/)
+
+**Firmware V0.2.5 (2023.04.21) only.** All addresses below come from the `sys` image of that version
+(ARM32, load address `0x20000`).
+
+## Status
+
+| | |
+|---|---|
+| Enumerates as `4255:00bf` "Amba Video Class H264" about 20 s after power-on | Verified, one unit |
+| 848×480, 1280×720, 1920×1080 at 30 fps on macOS (ffmpeg/AVFoundation and a small AVFoundation test) | Verified |
+| System default on macOS gives 1920×1080 with frames arriving; stream can be opened repeatedly | Verified |
+| Runs without battery on USB power | Verified |
+| 3840×2160 | Inconsistent: frames in one test, none in another |
+| 2880×2160 | Not tried |
+| Windows and Linux hosts | Not tried |
+| Does the UVC setting persist without the script? | Not checked (probably not when power is cut by pulling the cable) |
+| Behaviour while recording; a wait shorter than 15 s | Not checked |
+
+In webcam mode the SD card is not visible to the computer. In the normal mode it is (`070a:4026`).
+
+## Use
+
+Copy `sdcard/webcam/autoexec.ash` to the card root, insert the card, connect the camera to the
+computer, switch it on, wait about 20 seconds. To go back, delete the file from the card.
+
+## Why a one-line script is not enough
+
+The firmware has a test command, `t app test uvc 1`. On its own it does nothing visible. Finding out
+why took most of the work. There are three separate obstacles.
+
+### 1. The command only changes a setting
+
+`t app test uvc 1` writes the value 3 into the "USB mode" setting. The values are 0 = mass storage,
+2 = charge only, 3 = UVC, 4 = "simple". The setting also has a menu handler in the firmware
+(`usb_mode_sel_set`); what the camera's menu offers for it was not recorded.
+
+The setting is only looked at when the camera handles a USB connection.
+
+### 2. The USB-connect message arrives while the application is busy
+
+When a USB host is detected, a state machine (at `0x82130`) runs: charger detection → message
+`0xF00103C8` → handler 222 → state 5 → message `0xF0010399` → handler 74
+(`rec_connected_cam_usb_connect`, at `0x38514`).
+
+Handler 74 continues only if the application is "ready and not busy": `(GFlags & 0x14) == 4`, where
+GFlags is the word at `0x69f3fc`. But 4.3 s after start the application begins a live view of its own
+(for the RTSP/WiFi side), which sets the busy state (GFlags = `0x17`), and the USB-connect message
+arrives at 4.6 s. It is dropped.
+
+For USB mode 0 (mass storage) the firmware handles this itself: it first stops the live view (handler
+92 with flag `0x40000`). For modes 2 and 3 that step is missing.
+
+Stopping the live view by hand does not help: message `0xF0FF0138` (handler 92, "VfStop") stops it,
+and 0.35 s later the application starts it again.
+
+**What works:** clear the busy bit directly and immediately re-send the connect message.
+
+```
+writel 0x69f3fc 0x7
+t app msg 0xF0010399 0 0
+```
+
+Handler 74 then sees mode 3 and calls `0xdcda8`, which starts the UVC class. The camera enumerates as
+a video device.
+
+The script waits 15 s before these two lines so that the boot is over and the application's state is
+stable.
+
+### 3. The camera advertises MJPEG but cannot send it
+
+At this point the camera enumerates and offers two formats: MJPEG (format index 1) and frame-based
+H.264 (index 2), each in 848×480, 1280×720, 1920×1080 and larger sizes. A host that selects H.264 gets
+video. A host that selects MJPEG gets nothing: `AppUvcd_EncodeStart` (at `0xdc750`) prints
+"Not support for MJPEG!" and sends no data.
+
+macOS selects MJPEG through its default capture preset, so FaceTime and Photo Booth got no picture.
+ffmpeg did get frames at 720p and 1080p even at this stage: it asked for the `uyvy422` pixel format,
+which is how the H.264 format presents itself. (In AVFoundation the MJPEG format appears as `420v` and
+H.264 as `2vuy`; these are the pixel formats of the decoded pictures.)
+
+**What works:** remove MJPEG from the descriptor before the UVC class starts. The high-speed
+descriptor table lies in RAM at `0x158b968`, with its length (`0x25c`) stored at `0x158be88`. The
+script overwrites it with a version in which
+
+- the MJPEG format descriptor and its frame descriptors are gone,
+- the VideoStreaming input header lists one format instead of two,
+- H.264 is renumbered to format index 1 and its default frame index points to 1920×1080,
+- the three length fields (configuration, VideoControl, VideoStreaming) are recalculated.
+
+The new table is `0x19c` bytes long. This is where the 97 `writel 0x158b…` lines come from; they are
+generated by `tools/webcam/mk_uvc_script.py` from the firmware image, so the script contains only
+bytes that are already in your camera plus the edits above.
+
+After the change the system default on macOS yields `2vuy` 1920×1080 and frames arrive.
+
+The frame sizes in the patched descriptor are 848×480, 1280×720, 1920×1080, 2880×2160 and 3840×2160.
+
+## The script, line by line
+
+```
+t app test uvc 1                 USB mode setting := UVC
+writel 0x158b984 0x01800209      ┐
+...                              │ new descriptor table, word by word (96 lines)
+writel 0x158bb00 0x00020002      ┘
+writel 0x158be88 0x19c           new table length
+sleep 15000                      15 s: let the boot finish
+writel 0x69f3fc 0x7              clear the application's busy flag
+t app msg 0xF0010399 0 0         re-send "USB connected"
+```
+
+The annotations are not part of the file; the shell is not known to accept comments.
+
+The order matters: the descriptor must be patched before the UVC class starts, and the flag must be
+cleared right before the message, because the application sets it again on its own.
+
+## Checking and debugging
+
+- `tools/webcam/uvc_desc` prints the descriptor the camera really presents. With the script there is
+  one format descriptor (`24 10`, frame-based, GUID starting with `H264`) and five frame descriptors.
+- `tools/webcam/camtest` lists the formats macOS sees and counts frames.
+- With ffmpeg on macOS (the device index and name depend on your system):
+
+  ```sh
+  ffmpeg -f avfoundation -list_devices true -i ""
+  ffmpeg -f avfoundation -framerate 30 -video_size 1920x1080 -i "Amba Video Class" -t 5 -f null -
+  ```
+
+  The second line is reconstructed from the test logs, which show the input name and a steady 30 fps
+  at 1920×1080; the exact options used were not saved.
+- `sdcard/webcam/autoexec-diag.ash` additionally saves the RTOS log and the patched descriptor to the
+  card ([sd-card-scripting.md](sd-card-scripting.md#getting-the-rtos-log-without-a-serial-port)).
+  In the log, look for the `Received msg: 0xF0010399` line and for `[UVCD]` messages.
+
+## Open questions
+
+- Why 3840×2160 worked once and not the second time.
+- Whether mode 3 is stored permanently. If it is, a camera without the script would presumably not
+  show up on USB at all, as in the early experiments with the bare command (the connect message is
+  dropped as described). `back-to-storage.ash` resets the setting for that case.
+- A CT/RTL firmware was not looked at. The mechanism may be the same; the addresses are certainly not.

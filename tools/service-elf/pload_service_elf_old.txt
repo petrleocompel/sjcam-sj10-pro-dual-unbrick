@@ -1,0 +1,11 @@
+# System load map (PloadInfo) that the programmer inside the base service ELF
+# SJ10Pro_V0.1.0N_20220423.elf writes into the user partition table, whatever `sys` image it flashes.
+# It belongs to the ELF's original system (sys body length 0x15c37c0), not to V0.2.5.
+# Read back from a camera after flashing an ELF built without --pload.
+# 30 words, offsets +0x00 .. +0x74. Usable as OLD for:  build_elf.py --pload
+#   python3 pload.py extract pload_service_elf_old.txt pload_old.bin
+00020000 0061ec00 0061ec00 0061ec00 0061ec00 0061ec00   # load base, end of read-only part (x5)
+0069d000 015e37c0 015e37c0 015e37c0 015e37c0 015e37c0   # start of read-write part, end of system (x5)
+005fec00 00000000 00000000 00000000 00000000 00000000   # length of read-only part
+00f467b8 00000000 00000000 00000000 00000000 00000000   # length of read-write part
+0041a0b0 00000018 0061f000 00012a38 00000000 00000000   # LinkerStubStart, ?, DspBufStart, DspBufSize
